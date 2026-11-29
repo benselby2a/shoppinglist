@@ -132,7 +132,7 @@ async function refreshAccessToken() {
   const { data: { session } } = await sbClient.auth.getSession();
   if (session) applySession(session);
 }
-const APP_VERSION = "v169";
+const APP_VERSION = "v170";
 
 const SECTIONS = [
   "Fruit and Veg",
@@ -291,6 +291,7 @@ let mealSuggestionActiveIndex = -1;
 let mealEditSuggestionActiveIndex = -1;
 let checkToastTimer = null;
 let checkToastMode = "undo";
+let checkToastAction = null;
 let dbFeedbackTimer = null;
 let releaseCountdownTimer = null;
 let releaseCountdownSeconds = 0;
@@ -612,6 +613,12 @@ function bindEvents() {
   }
 
   el.checkToast.addEventListener("click", async () => {
+    if (checkToastMode === "action") {
+      const action = checkToastAction;
+      hideCheckToast();
+      if (action) await action();
+      return;
+    }
     if (checkToastMode === "undo") {
       if (!state.lastAction) return;
       await undoLastAction();
@@ -1730,13 +1737,19 @@ async function addMealToList(mealId) {
   const active = getActiveUncheckedNameKeys();
   let added = 0;
   let skipped = 0;
+  const addedKeys = new Set();
+  const duplicates = [];
 
   for (const mealItem of mealItems) {
     const name = normalizeItemName(mealItem.name);
     const key = canonicalNameKey(name);
     if (!name || !key) continue;
     if (active.has(key)) {
-      if (!promoteDuplicate(key)) skipped += 1;
+      if (!promoteDuplicate(key)) {
+        skipped += 1;
+        const existing = state.items.find((i) => !i.deleted_at && !i.checked && canonicalNameKey(i.name) === key);
+        if (existing && !addedKeys.has(key) && !duplicates.includes(existing)) duplicates.push(existing);
+      }
       continue;
     }
     const section = normalizeSection(mealItem.section)
@@ -1757,6 +1770,7 @@ async function addMealToList(mealId) {
     stampAdded(item);
     state.items.push(item);
     active.add(key);
+    addedKeys.add(key);
     added += 1;
     await enqueue("upsert", item);
     await upsertSuggestion(name, section);
@@ -1765,7 +1779,15 @@ async function addMealToList(mealId) {
   render();
   setAddCardCollapsed(true);
   syncNow();
-  showInfoToast(`Added ${added} from ${meal.name}${skipped ? `, skipped ${skipped}` : ""}`);
+  if (duplicates.length) {
+    showActionToast(
+      `Added ${added} from ${meal.name}. ${duplicates.length} already on your list: tap to add 1 more of ${duplicates.length === 1 ? "it" : "each"}.`,
+      () => bumpQuantities(duplicates),
+      6000
+    );
+  } else {
+    showInfoToast(`Added ${added} from ${meal.name}${skipped ? `, skipped ${skipped}` : ""}`);
+  }
 }
 
 function renderSuggestions() {
@@ -2098,14 +2120,51 @@ function showCheckToast(itemName, actionMessage = "") {
   checkToastTimer = setTimeout(hideCheckToast, 1500);
 }
 
-function showDuplicateToast(itemName) {
+// A toast the user can tap to run an action (e.g. "tap to add 1 more").
+function showActionToast(message, onTap, durationMs = 5000) {
   if (checkToastTimer) clearTimeout(checkToastTimer);
-  checkToastMode = "info";
-  el.checkToast.classList.add("is-error");
-  el.checkToast.style.cursor = "default";
-  el.checkToastText.textContent = `${itemName} is already on your list`;
+  checkToastMode = "action";
+  checkToastAction = onTap;
+  el.checkToast.classList.remove("is-error");
+  el.checkToast.style.cursor = "pointer";
+  el.checkToastText.textContent = message;
   el.checkToast.hidden = false;
-  checkToastTimer = setTimeout(hideCheckToast, 2600);
+  checkToastTimer = setTimeout(hideCheckToast, durationMs);
+}
+
+// Offers to raise the quantity of an item that is already on the list.
+function showDuplicateToast(itemName) {
+  const key = canonicalNameKey(itemName);
+  showActionToast(`${itemName} is already on your list. Tap to add 1 more.`, async () => {
+    const existing = state.items.find((i) => !i.deleted_at && !i.checked && canonicalNameKey(i.name) === key);
+    if (!existing) return;
+    await bumpQuantities([existing]);
+  });
+}
+
+// Adds 1 to the quantity of each item and syncs. Plain numbers and blank (= 1) are
+// incremented; free-text quantities such as "500g" are left alone.
+async function bumpQuantities(items) {
+  const nowIso = new Date().toISOString();
+  const changed = [];
+  for (const item of items) {
+    const next = mergeQuantity(item.quantity_text, 1);
+    if (next === (item.quantity_text || "")) continue;
+    item.quantity_text = next;
+    item.updated_at = nowIso;
+    item.updated_by = currentUserId;
+    await enqueue("upsert", item);
+    changed.push(item);
+  }
+  render();
+  syncNow();
+  if (!changed.length) {
+    showInfoToast(items.length === 1 ? `Couldn't add 1 to "${items[0].quantity_text}"` : "Quantities aren't plain numbers, left as they are");
+  } else if (changed.length === 1) {
+    showInfoToast(`${changed[0].name} × ${changed[0].quantity_text}`);
+  } else {
+    showInfoToast(`Added 1 more of ${changed.length} items`);
+  }
 }
 
 function showInfoToast(message) {
@@ -2122,6 +2181,7 @@ function hideCheckToast() {
   if (checkToastTimer) clearTimeout(checkToastTimer);
   checkToastTimer = null;
   checkToastMode = "undo";
+  checkToastAction = null;
   el.checkToast.classList.remove("is-error");
   el.checkToast.style.cursor = "pointer";
   el.checkToast.hidden = true;
