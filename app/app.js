@@ -132,7 +132,7 @@ async function refreshAccessToken() {
   const { data: { session } } = await sbClient.auth.getSession();
   if (session) applySession(session);
 }
-const APP_VERSION = "v170";
+const APP_VERSION = "v171";
 
 const SECTIONS = [
   "Fruit and Veg",
@@ -950,6 +950,9 @@ function itemRow(item) {
           <select class="item-menu-section"></select>
         </div>
         <button class="item-menu-fav-btn db-icon-btn db-fav-btn item-menu-action-btn" type="button"></button>
+        <button class="item-menu-rename-btn db-icon-btn item-menu-action-btn" type="button">
+          <span class="action-icon">✎</span><span class="action-label">Rename item</span>
+        </button>
         <button class="item-menu-shop-btn db-icon-btn item-menu-action-btn" type="button"></button>
         <div class="item-menu-added-info"></div>
       </div>
@@ -1032,6 +1035,32 @@ function itemRow(item) {
   });
 
   row.querySelector(".item-menu-added-info").textContent = describeAdded(item);
+
+  // Renames the item everywhere (list entries and the autocomplete/database entry), as in Item Database.
+  row.querySelector(".item-menu-rename-btn").addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    menu.hidden = true;
+    const input = window.prompt(`Rename "${item.name}" to:`, item.name);
+    if (input === null) return;
+    const nextName = normalizeItemName(input);
+    if (!nextName) {
+      showInfoToast("Enter a valid item name");
+      return;
+    }
+    const nextKey = canonicalNameKey(nextName);
+    if (nextKey === canonicalNameKey(item.name)) {
+      showInfoToast("Name is unchanged");
+      return;
+    }
+    if (state.items.some((i) => i !== item && !i.deleted_at && !i.checked && canonicalNameKey(i.name) === nextKey)) {
+      showInfoToast(`${nextName} is already on your list`);
+      return;
+    }
+    await renameDatabaseEntry(item.name, nextName);
+    render();
+    syncNow();
+    showInfoToast(`Renamed to ${nextName}`);
+  });
 
   // Sends the item to the other list (small <-> big); it leaves the current view.
   const shopBtn = row.querySelector(".item-menu-shop-btn");
