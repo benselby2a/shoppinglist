@@ -132,7 +132,7 @@ async function refreshAccessToken() {
   const { data: { session } } = await sbClient.auth.getSession();
   if (session) applySession(session);
 }
-const APP_VERSION = "v172";
+const APP_VERSION = "v173";
 
 const SECTIONS = [
   "Fruit and Veg",

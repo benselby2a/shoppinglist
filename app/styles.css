@@ -879,14 +879,14 @@ body.add-panel-collapsed .add-fab-btn {
   height: 44px;
   border: 0;
   border-radius: 999px;
-  background: var(--text);
+  background: var(--brand);
   color: var(--bg);
   font-size: 1.4rem;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 8px 16px rgb(15 53 84 / 0.35);
+  box-shadow: 0 10px 20px rgb(15 118 110 / 0.35);
 }
 .options-menu {
   position: absolute;
