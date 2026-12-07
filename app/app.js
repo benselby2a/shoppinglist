@@ -132,7 +132,7 @@ async function refreshAccessToken() {
   const { data: { session } } = await sbClient.auth.getSession();
   if (session) applySession(session);
 }
-const APP_VERSION = "v171";
+const APP_VERSION = "v172";
 
 const SECTIONS = [
   "Fruit and Veg",
@@ -2339,26 +2339,39 @@ async function syncNow() {
   state.syncing = true;
   renderSyncBar();
 
+  // Download first. Uploading first let an old queued edit overwrite a newer change made on
+  // another device (e.g. an item checked off elsewhere came back to life).
+  const { data, error } = await apiSelectAll("shopping_items", {
+    columns: "*",
+    eq: { household_id: APP_CONFIG.householdId },
+    is: { deleted_at: "null" }
+  });
+  state.supabaseReachable = !error;
+  if (data) {
+    applyRemoteItems(data);
+    await persistLocal();
+  }
+
   let pushError = "";
-  while (state.pending.length) {
+  while (!error && state.pending.length) {
     const opIndex = findNextPendingIndex();
     const op = state.pending[opIndex];
     const table = inferPendingTable(op);
     op.table = table;
-    let { error } = await apiUpsert(table, withoutAddedFields(table, op.payload));
-    if (error && table === "shopping_items" && /added_(at|by)/.test(error.message || "")) {
+    let { error: upError } = await apiUpsert(table, withoutAddedFields(table, op.payload));
+    if (upError && table === "shopping_items" && /added_(at|by)/.test(upError.message || "")) {
       // The added_at/added_by migration hasn't been run; sync without them until it is.
       addedColumnsMissing = true;
-      ({ error } = await apiUpsert(table, withoutAddedFields(table, op.payload)));
+      ({ error: upError } = await apiUpsert(table, withoutAddedFields(table, op.payload)));
     }
-    if (error && table === "list_settings") {
+    if (upError && table === "list_settings") {
       // Don't let an unmigrated settings table block item sync; the mode still
       // works locally and re-queues on the next toggle.
       state.pending.splice(opIndex, 1);
       continue;
     }
-    if (error) {
-      pushError = `sync failed: ${error.message}`;
+    if (upError) {
+      pushError = `sync failed: ${upError.message}`;
       state.lastSyncError = pushError;
       break;
     }
@@ -2366,13 +2379,6 @@ async function syncNow() {
     await persistLocal();
   }
 
-  const { data, error } = await apiSelectAll("shopping_items", {
-    columns: "*",
-    eq: { household_id: APP_CONFIG.householdId },
-    is: { deleted_at: "null" }
-  });
-
-  state.supabaseReachable = !error;
   if (error && state.lastSyncAt) {
     state.lastSyncError = `connect failed: ${error.message}`;
   } else {
@@ -2380,16 +2386,6 @@ async function syncNow() {
     state.lastSyncError = pushError;
   }
   if (!error) state.lastSyncAt = new Date().toISOString();
-
-  if (data) {
-    const pendingShoppingById = buildPendingShoppingPayloadMap();
-    const merged = mergeById(state.items, data, pendingShoppingById);
-    detectConflicts(state.items, merged);
-    // The download is complete, so a checked-off item the server no longer has was pruned
-    // (see pruneCheckedHistory); drop it here too rather than keeping it forever.
-    const remoteIds = new Set(data.map((r) => r.id));
-    state.items = merged.filter((i) => !i.checked || remoteIds.has(i.id) || pendingShoppingById.has(i.id));
-  }
 
   if (!error) {
     await syncSuggestionsFromRemote();
@@ -2406,6 +2402,31 @@ async function syncNow() {
 
   state.syncing = false;
   render();
+}
+
+// Folds the server's full item list into the local copy.
+function applyRemoteItems(data) {
+  const pendingShoppingById = buildPendingShoppingPayloadMap();
+  const merged = mergeById(state.items, data, pendingShoppingById);
+  detectConflicts(state.items, merged);
+
+  // Newest edit wins, not last to arrive: a queued edit older than the server's copy is dropped
+  // (the server's version was already taken above) so it can't undo a newer change.
+  const remoteById = new Map(data.map((r) => [r.id, r]));
+  state.pending = state.pending.filter((op) => {
+    if (inferPendingTable(op) !== "shopping_items") return true;
+    const remote = remoteById.get(op.payload?.id);
+    if (!remote) return true;
+    return (Date.parse(op.payload.updated_at || 0) || 0) >= (Date.parse(remote.updated_at || 0) || 0);
+  });
+
+  // The download is complete, so a local item the server no longer has was checked off or
+  // removed elsewhere (checked rows are pruned after a week); drop it rather than keep a ghost.
+  // An empty download is treated as suspect: only stale checked rows are dropped then.
+  const stillPending = buildPendingShoppingPayloadMap();
+  state.items = merged.filter(
+    (i) => remoteById.has(i.id) || stillPending.has(i.id) || (!i.checked && data.length === 0)
+  );
 }
 
 // Checked-off items are only needed briefly (long enough for every device to see the tick).
