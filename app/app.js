@@ -28,9 +28,16 @@ if (window.supabase && APP_CONFIG.supabaseUrl && APP_CONFIG.supabaseAnonKey) {
   sbClient = window.supabase.createClient(APP_CONFIG.supabaseUrl, APP_CONFIG.supabaseAnonKey);
 }
 
+// The page starts on a spinner, not the sign-in form, so a returning user whose login is being
+// restored in the background never sees an empty login box flash up first.
+function hideAuthLoading() {
+  document.getElementById("auth-loading")?.classList.add("hidden");
+}
+
 function setAuthedUI(authed) {
   const gate = document.getElementById("auth-gate");
   const shell = document.getElementById("app-shell");
+  hideAuthLoading();
   if (gate) gate.classList.toggle("hidden", authed);
   if (shell) shell.classList.toggle("hidden", !authed);
   // A returning user can always go back to their saved list without signing in.
@@ -83,10 +90,17 @@ function restoreRememberedUser() {
   }
 }
 
+let authPromptShown = false;
 function setAuthNeeded(value) {
   if (authNeeded === value) return;
   authNeeded = value;
   renderSyncBar();
+  // The stored login was rejected and can't be restored silently, so sign-in really is needed:
+  // show it (once per launch; "Back to my list" keeps the saved list usable).
+  if (value && !authPromptShown && navigator.onLine) {
+    authPromptShown = true;
+    setAuthedUI(false);
+  }
 }
 
 function withTimeout(promise, ms) {
@@ -132,7 +146,7 @@ async function refreshAccessToken() {
   const { data: { session } } = await sbClient.auth.getSession();
   if (session) applySession(session);
 }
-const APP_VERSION = "v173";
+const APP_VERSION = "v174";
 
 const SECTIONS = [
   "Fruit and Veg",
@@ -375,10 +389,16 @@ async function init() {
       if (authError) authError.textContent = "";
       const email = document.getElementById("sign-in-email").value;
       const password = document.getElementById("sign-in-password").value;
+      const submitBtn = signInForm.querySelector('button[type="submit"]');
+      if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Signing in…"; }
       const { error } = await sbClient.auth.signInWithPassword({ email, password });
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Sign In"; }
       if (error && authError) authError.textContent = error.message;
     });
   }
+
+  // Safety net: never leave the spinner up for good if start-up stalls.
+  setTimeout(hideAuthLoading, 15000);
 
   const skipBtn = document.getElementById("auth-skip-btn");
   if (skipBtn) skipBtn.addEventListener("click", () => setAuthedUI(true));
@@ -419,6 +439,7 @@ async function init() {
       setAuthedUI(false);
     }
   } else {
+    setAuthedUI(true);
     await initApp();
   }
 }
@@ -1767,7 +1788,7 @@ async function addMealToList(mealId) {
   let added = 0;
   let skipped = 0;
   const addedKeys = new Set();
-  const duplicates = [];
+  const duplicateKeys = new Set();
 
   for (const mealItem of mealItems) {
     const name = normalizeItemName(mealItem.name);
@@ -1776,8 +1797,7 @@ async function addMealToList(mealId) {
     if (active.has(key)) {
       if (!promoteDuplicate(key)) {
         skipped += 1;
-        const existing = state.items.find((i) => !i.deleted_at && !i.checked && canonicalNameKey(i.name) === key);
-        if (existing && !addedKeys.has(key) && !duplicates.includes(existing)) duplicates.push(existing);
+        if (!addedKeys.has(key)) duplicateKeys.add(key);
       }
       continue;
     }
@@ -1808,10 +1828,11 @@ async function addMealToList(mealId) {
   render();
   setAddCardCollapsed(true);
   syncNow();
-  if (duplicates.length) {
+  if (duplicateKeys.size) {
     showActionToast(
-      `Added ${added} from ${meal.name}. ${duplicates.length} already on your list: tap to add 1 more of ${duplicates.length === 1 ? "it" : "each"}.`,
-      () => bumpQuantities(duplicates),
+      `Added ${added} from ${meal.name}. ${duplicateKeys.size} already on your list: tap to add 1 more of ${duplicateKeys.size === 1 ? "it" : "each"}.`,
+      // Look the items up when tapped: a sync in the meantime can replace the list's objects.
+      () => bumpQuantities(state.items.filter((i) => !i.deleted_at && !i.checked && duplicateKeys.has(canonicalNameKey(i.name)))),
       6000
     );
   } else {

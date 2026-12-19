@@ -30,7 +30,12 @@
     </script>
   </head>
   <body>
-    <div id="auth-gate" class="auth-gate">
+    <div id="auth-loading" class="auth-loading" role="status" aria-live="polite">
+      <h1>🐳🛒 MSL</h1>
+      <div class="auth-spinner" aria-hidden="true"></div>
+      <span class="auth-loading-text">Loading…</span>
+    </div>
+    <div id="auth-gate" class="auth-gate hidden">
       <div class="auth-card">
         <h1>🐳🛒 MSL</h1>
         <p>Sign in to continue.</p>
